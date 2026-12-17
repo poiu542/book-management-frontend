@@ -41,8 +41,10 @@ async function request(path, { method = 'GET', body } = {}) {
 
 const now = () => new Date().toISOString();
 
-export function getBooks() {
-  return request('/books');
+export function getBooks({ page = 0, size = 6, keyword = '' } = {}) {
+  const params = new URLSearchParams({ page, size });
+  if (keyword) params.set('keyword', keyword);
+  return request(`/books?${params.toString()}`);
 }
 
 export function getBook(id) {

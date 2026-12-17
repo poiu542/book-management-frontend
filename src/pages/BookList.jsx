@@ -14,6 +14,8 @@ const VISIBLE_PAGES = 6;
 
 export default function BookList() {
   const [books, setBooks] = useState([]);
+  const [totalElements, setTotalElements] = useState(0);
+  const [pageCount, setPageCount] = useState(0);
 
   // 검색 상태
   const [keyword, setKeyword] = useState('');
@@ -27,13 +29,16 @@ export default function BookList() {
   const [error, setError] = useState('');
   const [deletingId, setDeletingId] = useState(null);
 
+  // 삭제 후 현재 페이지를 다시 불러오기 위한 키
+  const [reloadKey, setReloadKey] = useState(0);
+
   // 삭제 모달 상태
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteError, setDeleteError] = useState('');
 
   const isDeleteModalOpen = deleteTarget !== null;
 
-  // 1. 도서 목록 조회
+  // 1. 현재 페이지만 조회 (서버 페이지네이션)
   useEffect(() => {
     let active = true;
 
@@ -42,26 +47,35 @@ export default function BookList() {
         setLoading(true);
         setError('');
 
-        const data = await getBooks();
+        const data = await getBooks({
+          page: currentPage,
+          size: BOOKS_PER_PAGE,
+          keyword: searchKeyword,
+        });
 
-        if (!Array.isArray(data)) {
-          throw new Error('도서 목록 데이터가 배열이 아닙니다.');
+        if (!data || !Array.isArray(data.content)) {
+          throw new Error('도서 목록 응답 형식이 올바르지 않습니다.');
         }
 
-        if (active) {
-          setBooks(data);
+        if (!active) return;
+
+        setBooks(data.content);
+        setTotalElements(data.totalElements);
+        setPageCount(data.totalPages);
+
+        // 삭제 등으로 현재 페이지가 사라진 경우 마지막 페이지로 보정
+        if (data.totalPages > 0 && currentPage > data.totalPages - 1) {
+          setCurrentPage(data.totalPages - 1);
         }
       } catch (err) {
         if (active) {
           setBooks([]);
-          setError(
-            err.message || '도서 목록 조회에 실패했습니다.'
-          );
+          setTotalElements(0);
+          setPageCount(0);
+          setError(err.message || '도서 목록 조회에 실패했습니다.');
         }
       } finally {
-        if (active) {
-          setLoading(false);
-        }
+        if (active) setLoading(false);
       }
     }
 
@@ -70,69 +84,28 @@ export default function BookList() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentPage, searchKeyword, reloadKey]);
 
   // 2. 검색 버튼 또는 Enter 입력
   const handleSearch = (e) => {
     e.preventDefault();
-
     setSearchKeyword(keyword.trim());
     setCurrentPage(0);
   };
 
-  // 3. 제목 및 저자 검색
-  const filteredBooks = books.filter((book) =>
-    `${book.title ?? ''} ${book.author ?? ''}`
-      .toLowerCase()
-      .includes(searchKeyword.toLowerCase())
-  );
+  // 3. 페이지 번호 표시 범위 계산
+  const maxStartPage = Math.max(0, pageCount - VISIBLE_PAGES);
 
-  // 4. 전체 페이지 수 계산
-  const pageCount = Math.ceil(
-    filteredBooks.length / BOOKS_PER_PAGE
-  );
-
-  // 5. 삭제 이후 페이지 범위 보정
-  const safePage = Math.min(
-    currentPage,
-    Math.max(0, pageCount - 1)
-  );
-
-  // 6. 현재 페이지에 표시할 도서
-  const startIndex = safePage * BOOKS_PER_PAGE;
-
-  const currentBooks = filteredBooks.slice(
-    startIndex,
-    startIndex + BOOKS_PER_PAGE
-  );
-
-  // ========================================
-  // 7. 페이지 번호 표시 범위 계산
-  // ========================================
-
-  // 마지막에 표시할 수 있는 시작 페이지
-  const maxStartPage = Math.max(
-    0,
-    pageCount - VISIBLE_PAGES
-  );
-
-  // 1~5페이지는 1~6 표시
-  // 6페이지부터는 현재 페이지를 시작 번호로 표시
-  // 마지막 페이지 부근에서는 전체 페이지 수를 초과하지 않음
   const visibleStart =
-    safePage >= VISIBLE_PAGES - 1
-      ? Math.min(safePage, maxStartPage)
+    currentPage >= VISIBLE_PAGES - 1
+      ? Math.min(currentPage, maxStartPage)
       : 0;
 
-  // 화면에 표시할 페이지 번호 배열 생성
   const visiblePages = Array.from(
-    {
-      length: Math.min(VISIBLE_PAGES, pageCount)
-    },
+    { length: Math.min(VISIBLE_PAGES, pageCount) },
     (_, index) => visibleStart + index
   );
 
-  // 페이지 변경
   const handlePageChange = (page) => {
     setCurrentPage(page);
   };
@@ -166,17 +139,11 @@ export default function BookList() {
 
       await deleteBook(book.id);
 
-      setBooks((prev) =>
-        prev.filter(
-          (item) => String(item.id) !== String(book.id)
-        )
-      );
-
       setDeleteTarget(null);
+      setReloadKey((k) => k + 1);   // 현재 페이지 다시 조회
+
     } catch (err) {
-      setDeleteError(
-        err.message || '도서 삭제에 실패했습니다.'
-      );
+      setDeleteError(err.message || '도서 삭제에 실패했습니다.');
     } finally {
       setDeletingId(null);
     }
@@ -243,7 +210,7 @@ export default function BookList() {
           <span className="spinner" aria-hidden="true" />
           도서 목록을 불러오는 중입니다.
         </div>
-      ) : filteredBooks.length === 0 ? (
+      ) : books.length === 0 ? (
         <p className="notice notice--info">
           {searchKeyword
             ? '검색 결과가 없습니다.'
@@ -253,7 +220,7 @@ export default function BookList() {
         <>
           {/* 현재 페이지의 도서 */}
           <div className="book-list__grid">
-            {currentBooks.map((book) => (
+            {books.map((book) => (
               <article
                 className="book-list__item"
                 key={book.id}
@@ -276,16 +243,16 @@ export default function BookList() {
                 {/* 이전 페이지 버튼 */}
                 <li
                   className={
-                    safePage === 0
+                    currentPage === 0
                       ? 'book-list__pagination-disabled'
                       : ''
                   }
                 >
                   <button
                     type="button"
-                    disabled={safePage === 0}
+                    disabled={currentPage === 0}
                     onClick={() =>
-                      handlePageChange(safePage - 1)
+                      handlePageChange(currentPage - 1)
                     }
                   >
                     이전
@@ -298,7 +265,7 @@ export default function BookList() {
                     key={page}
                     className={
                       `book-list__pagination-page ${
-                        safePage === page
+                        currentPage === page
                           ? 'book-list__pagination-active'
                           : ''
                       }`
@@ -308,7 +275,7 @@ export default function BookList() {
                       type="button"
                       aria-label={`${page + 1}페이지`}
                       aria-current={
-                        safePage === page
+                        currentPage === page
                           ? 'page'
                           : undefined
                       }
@@ -324,16 +291,16 @@ export default function BookList() {
                 {/* 다음 페이지 버튼 */}
                 <li
                   className={
-                    safePage === pageCount - 1
+                    currentPage === pageCount - 1
                       ? 'book-list__pagination-disabled'
                       : ''
                   }
                 >
                   <button
                     type="button"
-                    disabled={safePage === pageCount - 1}
+                    disabled={currentPage === pageCount - 1}
                     onClick={() =>
-                      handlePageChange(safePage + 1)
+                      handlePageChange(currentPage + 1)
                     }
                   >
                     다음
