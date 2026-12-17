@@ -2,21 +2,36 @@
 
 AI 표지 생성을 지원하는 도서관리 시스템 — React 19 · Vite · json-server · OpenAI GPT Image
 
+> **이 저장소는 팀 프로젝트(KT AIVLE School 미니프로젝트 4·5차, 5인)를 개인이 확장한 것입니다.**
+> 아래 본문은 **팀 프로젝트 완료 시점(2026.11) 기준**이며,
+> 이후 개인이 진행한 작업은 [개인 확장 작업](#개인-확장-작업-202612) 절에 정리했습니다.
+
+- 백엔드 레포: [poiu542/book-management-backend](https://github.com/poiu542/book-management-backend)
+
 ## 시작하기
 
+백엔드가 먼저 떠 있어야 합니다.
+
 ```bash
-git clone <저장소 주소>
+# 백엔드 (별도 저장소)
+git clone https://github.com/poiu542/book-management-backend.git
+cd book-management-backend
+docker compose up -d        # MySQL 8.4
+./gradlew bootRun           # http://localhost:8080
+```
+
+```bash
+# 프론트엔드
+git clone https://github.com/poiu542/book-management-frontend.git
 cd book-management-frontend
 npm install
 cp .env.example .env        # Windows: copy .env.example .env
+npm run dev                 # http://localhost:5173
 ```
 
-터미널 2개가 필요합니다.
+AI 표지 생성을 사용하려면 화면에서 OpenAI API Key를 입력합니다.
 
-```bash
-npm run server   # 터미널 1 — json-server  → http://localhost:3000/books
-npm run dev      # 터미널 2 — React        → http://localhost:5173
-```
+> 팀 프로젝트 시점에는 json-server를 함께 실행했으나, 현재는 Spring Boot 백엔드를 사용합니다.
 
 ## 작업 규칙
 - 작업 전 `git pull origin main` → `git checkout -b feat/<담당>`
@@ -556,3 +571,226 @@ my-app/
 | 정세인 | 검토담당자 | 스타일링 · QA |
 | 오수진 | 타임키퍼 | UI · 레이아웃   |
 
+<br>
+
+---
+
+<br>
+
+# 개인 확장 작업 (2026.12)
+
+위 본문은 **팀 프로젝트 완료 시점(2026.11) 기준**입니다.
+아래는 팀 프로젝트 종료 후 개인이 이어서 진행한 작업이며, 이 과정에서 달라진 내용을 함께 정리했습니다.
+
+- 백엔드(개인 확장본): [poiu542/book-management-backend](https://github.com/poiu542/book-management-backend)
+
+이 저장소의 변경은 대부분 **백엔드 구조 변경에 맞춘 연동**입니다.
+성능 측정과 그 해석은 백엔드 README의 `개인 확장 작업` 절에 정리했습니다.
+
+<br>
+
+## 1. json-server 잔재 제거
+
+PJ4에서 임시 백엔드로 사용하던 json-server가, PJ5에서 Spring Boot로 전환한 뒤에도
+의존성과 실행 스크립트로 남아 있었습니다.
+
+- `db.json` 삭제
+- `package.json` 의 `server` 스크립트와 `json-server` 의존성 제거
+- 의존 패키지 **126개 감소**
+
+`npm audit` 은 2건(low 1, critical 1)을 보고하지만, `--omit=dev` 기준 **운영 번들의 취약점은 0건**입니다.
+모두 개발 의존성(Vite·ESLint 등)에 해당해 사용자에게 도달하지 않습니다.
+고칠 대상이 없는 상태에서 `npm audit fix` 로 버전을 올리면 빌드가 깨질 위험만 남으므로 실행하지 않았습니다.
+
+<br>
+
+## 2. Vite 프록시로 백엔드 연동
+
+### 문제
+
+백엔드가 표지 저장 구조를 바꾸면서, 응답의 `coverImageUrl` 이
+Base64 Data URL에서 **상대 경로**(`/api/covers/{uuid}.png`)로 바뀌었습니다.
+
+상대 경로는 현재 페이지를 기준으로 해석됩니다.
+
+```
+<img src="/api/covers/abc.png">
+→ http://localhost:5173/api/covers/abc.png   (프론트 개발 서버)
+→ 404
+```
+
+API 호출은 `VITE_API_BASE` 에 절대 주소가 들어 있어 정상 동작했지만,
+표지는 서버가 준 값을 그대로 사용하므로 이 문제에 걸렸습니다.
+
+CORS 설정은 이미 되어 있었고, 이 문제와는 무관합니다.
+**애초에 백엔드로 요청이 가지 않았기 때문에** CORS가 개입할 일이 없었습니다.
+
+### 변경
+
+```js
+// vite.config.js
+server: {
+  proxy: { '/api': { target: 'http://localhost:8080', changeOrigin: true } }
+}
+```
+
+```
+[변경 전] 브라우저 → 5173 (화면)
+          브라우저 → 8080 (API)          출처가 다름
+
+[변경 후] 브라우저 → 5173 → 8080         브라우저에게는 단일 출처
+```
+
+`VITE_API_BASE` 를 절대 주소에서 `/api` 로 바꿨습니다.
+
+### 다른 방법을 선택하지 않은 이유
+
+| 방법 | 문제 |
+|---|---|
+| 백엔드가 절대 URL 반환 | 호스트가 응답에 박혀 배포 환경마다 설정이 필요 |
+| 프론트에서 표지 URL에 주소 덧붙이기 | `<img>` 사용처를 모두 수정해야 하고, 누락된 곳은 조용히 깨짐 |
+
+프록시는 한 곳에서 끝나고, 리버스 프록시 뒤에 두는 실제 배포 구조와도 같습니다.
+개발 환경이 운영 환경을 닮아 "개발에서는 됐는데 배포에서 안 되는" 상황이 줄어듭니다.
+
+백엔드의 CORS 설정은 제거하지 않았습니다.
+프록시를 거치지 않는 환경(별도 도메인 배포, 모바일 클라이언트)에서는 여전히 필요합니다.
+
+<br>
+
+## 3. 서버 페이지네이션·검색 연동
+
+### 문제
+
+팀 프로젝트의 페이지네이션은 **클라이언트에서 배열을 자르는 방식**이었습니다.
+
+```js
+const BOOKS_PER_PAGE = 6;
+const data = await getBooks();                    // 20건 전부 수신
+const currentBooks = filtered.slice(start, start + BOOKS_PER_PAGE);
+```
+
+화면만 6건씩 나뉠 뿐 네트워크로는 전부 전송되고, **받은 데이터의 70 %는 사용되지 않았습니다.**
+페이지를 넘겨도 추가 요청이 발생하지 않았습니다.
+
+### 변경
+
+- `getBooks({ page, size, keyword })` — `URLSearchParams` 로 쿼리 구성
+- `BookList` 가 현재 페이지만 조회하고, `totalElements`·`totalPages` 를 서버 응답에서 사용
+- 클라이언트 측 `filteredBooks`·`slice`·`pageCount` 계산 제거
+- 삭제 후 로컬 배열 조작 대신 **현재 페이지 재조회**
+
+응답 형태가 배열에서 객체로 바뀌었습니다.
+
+```json
+{ "content": [...], "page": 0, "size": 6,
+  "totalElements": 20, "totalPages": 4, "first": true, "last": false }
+```
+
+### 삭제 처리를 바꾼 이유
+
+기존에는 `setBooks(prev => prev.filter(...))` 로 로컬 배열에서 제거했습니다.
+서버 페이지네이션에서는 한 건을 지우면 **다음 페이지의 도서가 현재 페이지로 당겨와야 하는데**,
+이는 서버만 알 수 있습니다.
+
+### 검색도 함께 옮긴 이유
+
+클라이언트 필터링은 받아온 배열 안에서만 동작합니다.
+페이지네이션만 서버로 옮기면 1페이지의 6건 안에서만 검색하게 되어 뒷 페이지의 도서를 찾을 수 없습니다.
+둘은 분리할 수 없는 변경이었습니다.
+
+### 동작 확인
+
+- 페이지 이동 시마다 `/api/books?page=N&size=6` 요청 발생
+- 표지 이미지도 6장 단위로 로드되고, 이전 페이지는 `(disk cache)` 로 처리
+- 검색어가 뒷 페이지에만 있는 도서도 조회됨
+- 삭제 후 현재 페이지가 다시 채워지고 전체 건수가 갱신됨
+
+개발 모드에서 `page=0` 요청이 두 번 발생합니다.
+React StrictMode가 `useEffect` 를 의도적으로 두 번 실행해 정리 로직을 검증하기 때문이며,
+운영 빌드에서는 한 번만 호출됩니다.
+요청에 `active` 플래그를 두어 늦게 도착한 응답이 상태를 덮어쓰지 않도록 했습니다.
+
+<br>
+
+## 검토했으나 적용하지 않은 것
+
+### 이미지 지연 로딩 (`loading="lazy"`)
+
+표지가 파일로 분리되면서 지연 로딩이 가능해졌다고 판단해 적용을 검토했습니다.
+실제로 넣어 보기 전에 DOM을 확인한 결과, 한 페이지에 렌더링되는 표지는 6장이고
+모두 뷰포트 안에 들어옵니다.
+
+```js
+document.querySelectorAll('img.book-cover').length   // 6
+```
+
+미룰 대상이 없으므로 **효과가 없습니다.** 측정해도 차이가 나오지 않을 변경이라 적용하지 않았습니다.
+페이지 크기를 늘리거나 무한 스크롤로 바꾸면 그때 다시 검토할 항목입니다.
+
+<br>
+
+## 남은 과제
+
+**OpenAI 호출이 브라우저에서 직접 이루어짐**
+현재는 사용자가 자신의 API Key를 화면에 입력하고, 브라우저가 OpenAI를 직접 호출합니다.
+키를 저장소에 커밋하지 않는다는 장점은 있으나,
+
+- 사용하려면 OpenAI 계정이 있어야 하고
+- 키가 브라우저 메모리와 네트워크 탭에 노출되며
+- 호출 제한·로깅·비용 관리가 불가능합니다
+
+백엔드에 `/api/covers` 엔드포인트가 주석 처리된 채 남아 있습니다.
+서버로 옮기면 위 문제가 해소되지만, 비용 부담 주체가 서비스로 바뀌므로 호출 제한이 함께 필요합니다.
+
+**Node 버전 경고**
+`react-router@8.5.2` 가 Node 22.22.0 이상을 요구하나 현재 22.14.0 입니다.
+설치·실행에는 문제가 없어 보류했습니다.
+
+**빌드 산출물 미배포**
+Vercel 등으로 배포하지 않았습니다. 백엔드가 로컬 전용이기 때문입니다.
+
+<br>
+
+## 실행 방법
+
+백엔드가 먼저 떠 있어야 합니다.
+
+```bash
+# 백엔드
+git clone https://github.com/poiu542/book-management-backend.git
+cd book-management-backend
+docker compose up -d        # MySQL 8.4
+./gradlew bootRun           # http://localhost:8080
+```
+
+```bash
+# 프론트엔드
+git clone https://github.com/poiu542/book-management-frontend.git
+cd book-management-frontend
+npm install
+cp .env.example .env
+npm run dev                 # http://localhost:5173
+```
+
+json-server는 더 이상 사용하지 않습니다. 터미널 2개가 필요하다는 위 본문의 안내는
+팀 프로젝트 시점 기준이며, 현재는 백엔드와 프론트엔드를 각각 실행합니다.
+
+AI 표지 생성을 사용하려면 화면에서 OpenAI API Key를 입력해야 합니다.
+
+<br>
+
+## 팀 프로젝트에서의 기여
+
+이 저장소는 KT AIVLE School 미니프로젝트 4·5차(5인 팀)의 산출물을 기반으로 합니다.
+원본 저장소는 비공개이며, 커밋 히스토리는 팀원의 이메일 주소가 포함되지 않도록 하나로 정리한 뒤 가져왔습니다.
+
+팀 프로젝트에서 담당한 부분입니다.
+
+- GitHub Organization 개설 및 프로젝트 초기 세팅
+- 전체 폴더 구조 설계, 공통 컴포넌트 작성
+- 도서 수정 페이지 (`BookEdit`)
+- 도서 검색 기능
+- README 작성
+
+<br>
